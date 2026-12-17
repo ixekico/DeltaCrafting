@@ -57,7 +57,7 @@ DeltaCrafter 用于按照预先设定的计划管理《三角洲行动》国服�
 
 整个过程只使用屏幕截图、Windows 简体中文 OCR 和系统模拟输入，不读取游戏内存，也不调用游戏内部接口。设置、制造计划、运行状态、日志和失败截图均保存在本机。
 
-当前开发版本为 `0.4.0`。2560×1440、16:9 无边框窗口下的核心链路已经完成实机验证；1920×1080 已完成关键页面与状态的 OCR、锚点回放验证。详细变更与验证结果请查看 [CHANGELOG.md](CHANGELOG.md)。
+当前版本为 `0.5.0`。本版改进了任务停止、按钮识别和倒计时同步，详见 [更新日志](CHANGELOG.md#050---2026-12-17)。
 
 ## 功能特性
 
@@ -121,11 +121,11 @@ Release 中的安装包和免安装压缩包均为自包含版本，普通用户
 3. 解压到普通可写目录，不要直接在压缩包中运行。
 4. 启动 `DeltaCrafter.exe`，并按系统提示授予管理员权限。
 
-以 `0.4.0` 免安装包为例：
+下载 `0.5.0` 免安装包后，在下载目录中运行以下命令。
 
 ```powershell
-Get-FileHash .\DeltaCrafter-win-x64-0.4.0.zip -Algorithm SHA256
-Get-Content .\DeltaCrafter-win-x64-0.4.0.zip.sha256
+Get-FileHash .\DeltaCrafter-win-x64-0.5.0.zip -Algorithm SHA256
+Get-Content .\DeltaCrafter-win-x64-0.5.0.zip.sha256
 ```
 
 两处哈希值应完全一致。应用暂未进行商业代码签名，Windows SmartScreen 首次运行时可能显示“未知发布者”。
@@ -172,7 +172,7 @@ DeltaCrafter 将“避免错误输入”置于“尽量继续运行”之前：
 
 ## 已知限制
 
-- 2560×1440 已完成端到端实机验证；1920×1080 已使用 14 个关键页面和状态完成 OCR 与锚点回放，其中包含游戏客户区 1919×1080 的一像素偏差。其他 16:9 分辨率仍需更多样本。
+- 过往版本在 2560×1440 下完成了端到端实机验证，在 1920×1080 下使用 14 个关键页面和状态完成了 OCR 与锚点回放。v0.5.0 尚待实机验证整轮制造流程。
 - 游戏 UI、字体或 OCR 行为变化后，可能需要更新 `anchors.json` 或文字最小化折叠规则。
 - 电脑必须保持唤醒；防睡眠功能不能代替关机或休眠后的唤醒任务。
 - 当前只发布 Windows x64 版本。
@@ -198,9 +198,9 @@ dotnet test tests\DeltaCrafter.Core.Tests\DeltaCrafter.Core.Tests.csproj -c Rele
 ### 生成发布文件
 
 ```powershell
-.\scripts\build-release.ps1 -Version 0.4.0
+.\scripts\build-release.ps1 -Version 0.5.0
 .\scripts\install-inno-setup.ps1
-.\scripts\build-installer.ps1 -Version 0.4.0 -SkipBuild
+.\scripts\build-installer.ps1 -Version 0.5.0 -SkipBuild
 ```
 
 安装包构建固定使用官方签名的 Inno Setup 6.7.3，并校验编译器、简体中文语言文件和复用 payload 的版本。任何输入缺失或版本不一致都会中止构建，不会生成降级安装包。
