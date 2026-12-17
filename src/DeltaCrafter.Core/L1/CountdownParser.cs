@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace DeltaCrafter.Core.L1;
 
 /// <summary>
-/// 游戏剩余时间文本解析。支持两类格式:
+/// 游戏剩余时间文本解析。支持三类格式:
 /// 1) 冒号计时 "HH:MM:SS"(含全角冒号;分/秒域校验 0-59,避免把杂散数字拼成时间);
 /// 2) 带「剩余时间」标签的三数字组(OCR 允许把冒号读成顿号或空格);
 /// 3) 中文计时 "X天X小时X分钟X秒"(至少出现一个单位)。
@@ -13,21 +13,23 @@ namespace DeltaCrafter.Core.L1;
 /// </summary>
 public static partial class CountdownParser
 {
-    private static readonly Regex ColonPattern =
-        new(@"(\d{1,3})\s*:\s*([0-5]?\d)\s*:\s*([0-5]?\d)", RegexOptions.Compiled);
+    // 数字必须完整。不能把 05:23:75 的秒截成 7,也不能从四段数字中截取后三段。
+    private const string EndOfTime = @"(?![ \t:、,.;·]*\d)";
+    [GeneratedRegex(@"(?<!\d)(?<!\d[ \t]*:[ \t]*)([0-9]{1,3})[ \t]*:[ \t]*([0-5]?[0-9])[ \t]*:[ \t]*([0-5]?[0-9])" + EndOfTime)]
+    private static partial Regex ColonPattern();
 
     // 2560×1440 实测「07:59:52」会被读成「剩 余 时 间 ： 07 、 59 52」。
     // 只有标签完整、恰好三个合法数字组且组间仅含已观察到的分隔符时才采信;
     // 不能把任意三个界面数字宽泛拼成倒计时。
-    private static readonly Regex LabelledSeparatedDigitsPattern = new(
-        @"剩[ \t]*余[ \t]*时[ \t]*间[ \t]*[:、]?[ \t]*" +
-        @"(\d{1,3})[ \t:、,.;·]+([0-5]?\d)[ \t:、,.;·]+([0-5]?\d)" +
-        @"(?![ \t:、,.;·]*\d)",
-        RegexOptions.Compiled);
+    [GeneratedRegex(@"剩[ \t]*余[ \t]*时[ \t]*间[ \t]*[:、]?[ \t]*" +
+        @"([0-9]{1,3})[ \t:、,.;·]+([0-5]?[0-9])[ \t:、,.;·]+([0-5]?[0-9])" + EndOfTime)]
+    private static partial Regex LabelledSeparatedDigitsPattern();
 
-    private static readonly Regex CjkPattern = new(
-        @"(?:(\d{1,3})\s*天)?\s*(?:(\d{1,3})\s*(?:小时|时))?\s*(?:(\d{1,3})\s*分(?:钟)?)?\s*(?:(\d{1,3})\s*秒)?",
-        RegexOptions.Compiled);
+    // 先确认至少一个带单位的数字,避免在普通物品名的每个字符上产生空匹配。
+    [GeneratedRegex(@"(?<!\d)(?=[0-9]{1,3}\s*(?:天|小时|时|分|秒))" +
+        @"(?:([0-9]{1,3})\s*天\s*)?(?:([0-9]{1,3})\s*(?:小时|时)\s*)?" +
+        @"(?:([0-9]{1,3})\s*分钟?\s*)?(?:([0-9]{1,3})\s*秒)?")]
+    private static partial Regex CjkPattern();
 
     public static bool TryParse(string? ocrText, out TimeSpan remaining)
     {
@@ -35,44 +37,22 @@ public static partial class CountdownParser
         if (string.IsNullOrWhiteSpace(ocrText)) return false;
         string folded = FoldDigitLookalikes(ocrText);
 
-        var m = ColonPattern.Match(folded);
+        var m = ColonPattern().Match(folded);
+        if (!m.Success) m = LabelledSeparatedDigitsPattern().Match(folded);
         if (m.Success)
         {
-            remaining = new TimeSpan(
-                int.Parse(m.Groups[1].Value),
-                int.Parse(m.Groups[2].Value),
-                int.Parse(m.Groups[3].Value));
+            remaining = new TimeSpan(GroupValue(m, 1), GroupValue(m, 2), GroupValue(m, 3));
             return true;
         }
 
-        m = LabelledSeparatedDigitsPattern.Match(folded);
-        if (m.Success)
-        {
-            remaining = new TimeSpan(
-                int.Parse(m.Groups[1].Value),
-                int.Parse(m.Groups[2].Value),
-                int.Parse(m.Groups[3].Value));
-            return true;
-        }
-
-        foreach (Match cm in CjkPattern.Matches(folded))
-        {
-            if (cm.Length == 0) continue; // 全可选分组会匹配空串,跳过
-            int days = GroupValue(cm, 1);
-            int hours = GroupValue(cm, 2);
-            int minutes = GroupValue(cm, 3);
-            int seconds = GroupValue(cm, 4);
-            if (days + hours + minutes + seconds == 0 &&
-                !(cm.Groups[1].Success || cm.Groups[2].Success || cm.Groups[3].Success || cm.Groups[4].Success))
-                continue;
-            remaining = new TimeSpan(days, hours, minutes, seconds);
-            return true;
-        }
-        return false;
+        m = CjkPattern().Match(folded);
+        if (!m.Success) return false;
+        remaining = new TimeSpan(GroupValue(m, 1), GroupValue(m, 2), GroupValue(m, 3), GroupValue(m, 4));
+        return true;
     }
 
     private static int GroupValue(Match m, int index) =>
-        m.Groups[index].Success ? int.Parse(m.Groups[index].Value) : 0;
+        m.Groups[index].Success ? int.Parse(m.Groups[index].ValueSpan) : 0;
 
     private static string FoldDigitLookalikes(string s)
     {

@@ -38,7 +38,7 @@ public sealed partial class CatalogScanFlow
 
         await _runner.RunAsync(hwnd, new Step(
             $"打开{facility}生产界面(扫描)",
-            () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key)),
+            () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key), ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.Production),
             TimeSpan.FromSeconds(12)), ct);
 
@@ -59,13 +59,13 @@ public sealed partial class CatalogScanFlow
             string currentView = ScreenProbe.Normalize(string.Join("|", lines.Select(l => l.Text)));
             if (currentView.Length > 0 && currentView == previousView) break; // 到底
             previousView = currentView;
-            _probe.ScrollRoi(hwnd, listArea, -5);
+            _probe.ScrollRoi(hwnd, listArea, -5, ct);
             await Task.Delay(700, ct);
         }
 
         await _runner.RunAsync(hwnd, new Step(
             "返回特勤处总览",
-            () => _input.PressEscape(),
+            () => _input.PressEscape(hwnd, ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.SpecOpsHome),
             TimeSpan.FromSeconds(8)), ct);
 

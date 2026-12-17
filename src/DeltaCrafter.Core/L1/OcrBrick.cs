@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using DeltaCrafter.Core.L0;
 using Windows.Globalization;
@@ -48,9 +50,7 @@ public sealed class OcrBrick
         int dw = Math.Max(1, (int)(cw * s));
         int dh = Math.Max(1, (int)(ch * s));
 
-        var resampled = NearestResample(frame, cx, cy, cw, ch, dw, dh);
-        using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(
-            resampled.AsBuffer(), BitmapPixelFormat.Bgra8, dw, dh, BitmapAlphaMode.Ignore);
+        using var bitmap = CreateBitmap(frame, cx, cy, cw, ch, dw, dh);
         var result = await _engine.RecognizeAsync(bitmap);
 
         double sx = (double)dw / cw, sy = (double)dh / ch;
@@ -74,26 +74,57 @@ public sealed class OcrBrick
         return new OcrReadout(string.Join("\n", lines.Select(l => l.Text)), lines);
     }
 
-    /// <summary>最近邻重采样(裁剪+缩放一步完成)。识别用途下质量足够,且零额外依赖。</summary>
-    private static byte[] NearestResample(CapturedFrame f, int cx, int cy, int cw, int ch, int dw, int dh)
+    private static SoftwareBitmap CreateBitmap(CapturedFrame frame, int cx, int cy, int cw, int ch, int dw, int dh)
     {
-        var dst = new byte[dw * dh * 4];
+        if (cw == frame.Width && ch == frame.Height && cw == dw && ch == dh)
+            return SoftwareBitmap.CreateCopyFromBuffer(
+                frame.Bgra.AsBuffer(), BitmapPixelFormat.Bgra8, dw, dh, BitmapAlphaMode.Ignore);
+
+        // CreateCopyFromBuffer 在返回前完成复制,无需让大数组跨越异步识别。
+        int length = checked(dw * dh * 4);
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            NearestResample(frame, cx, cy, cw, ch, dw, dh, buffer.AsSpan(0, length));
+            return SoftwareBitmap.CreateCopyFromBuffer(
+                buffer.AsBuffer(0, length), BitmapPixelFormat.Bgra8, dw, dh, BitmapAlphaMode.Ignore);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>按 BGRA 像素裁剪缩放。1x 整行复制,2x 每个像素和每一行各复制两次。</summary>
+    internal static void NearestResample(CapturedFrame frame, int cx, int cy, int cw, int ch,
+        int dw, int dh, Span<byte> destination)
+    {
+        var pixels = MemoryMarshal.Cast<byte, uint>(frame.Bgra.AsSpan());
+        var dst = MemoryMarshal.Cast<byte, uint>(destination);
         for (int y = 0; y < dh; y++)
         {
             int sy = cy + (int)((long)y * ch / dh);
-            int srcRow = sy * f.Width * 4;
-            int dstRow = y * dw * 4;
-            for (int x = 0; x < dw; x++)
+            var row = dst.Slice(y * dw, dw);
+            if (y > 0 && sy == cy + (int)((long)(y - 1) * ch / dh))
             {
-                int sx2 = cx + (int)((long)x * cw / dw);
-                int si = srcRow + sx2 * 4;
-                int di = dstRow + x * 4;
-                dst[di] = f.Bgra[si];
-                dst[di + 1] = f.Bgra[si + 1];
-                dst[di + 2] = f.Bgra[si + 2];
-                dst[di + 3] = f.Bgra[si + 3];
+                dst.Slice((y - 1) * dw, dw).CopyTo(row);
+                continue;
             }
+
+            var source = pixels.Slice(sy * frame.Width + cx, cw);
+            if (dw == cw)
+            {
+                source.CopyTo(row);
+                continue;
+            }
+            if (dw == 2 * cw)
+            {
+                for (int x = 0; x < cw; x++)
+                    row[2 * x] = row[2 * x + 1] = source[x];
+                continue;
+            }
+            for (int x = 0; x < dw; x++)
+                row[x] = source[(int)((long)x * cw / dw)];
         }
-        return dst;
     }
 }

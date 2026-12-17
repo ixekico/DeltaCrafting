@@ -11,7 +11,7 @@ public sealed record UiLogLine(DateTimeOffset At, LogEventLevel Level, string Me
 /// </summary>
 public sealed class UiLogSink : ILogEventSink
 {
-    private const int Capacity = 2000;
+    internal const int Capacity = 2000;
     private readonly object _gate = new();
     private readonly Queue<UiLogLine> _buffer = new();
 

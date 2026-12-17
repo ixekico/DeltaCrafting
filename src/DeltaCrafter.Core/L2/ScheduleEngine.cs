@@ -16,7 +16,11 @@ public sealed class ScheduleEngine
     private readonly IClock _clock;
     private readonly ILogger _log;
 
-    public ScheduleState State { get; }
+    // 执行闸门串行写入。UI 和调度线程始终读取同一批已落盘的不可变记录。
+    private volatile ScheduleState _state;
+    public ScheduleState State => _state;
+    private volatile string? _writeError;
+    public string? WriteError => _writeError;
 
     public ScheduleEngine(JsonStoreBrick store, string statePath, IClock clock, ILogger log)
     {
@@ -24,19 +28,28 @@ public sealed class ScheduleEngine
         _statePath = statePath;
         _clock = clock;
         _log = log.ForContext<ScheduleEngine>();
-        State = store.LoadOrCreate(statePath, ScheduleState.CreateDefault);
+        _state = store.LoadOrCreate(statePath, ScheduleState.CreateDefault);
+        if (_state.Facilities.Any(f => f is null || !Enum.IsDefined(f.Key) || !Enum.IsDefined(f.Phase))
+            || _state.Facilities.DistinctBy(f => f.Key).Count() != _state.Facilities.Length)
+            throw new InvalidDataException($"{statePath} 含有重复设施或未知的设施状态。");
     }
 
     public void RecordObservation(FacilityKey key, FacilityPhase phase, string itemName,
-        DateTimeOffset? readyAt, string? manualReason)
+        DateTimeOffset? readyAt, string? manualReason) =>
+        RecordObservations([new FacilityRuntime
+        {
+            Key = key, Phase = phase, ItemName = itemName, ReadyAt = readyAt, ManualReason = manualReason,
+        }]);
+
+    public void RecordObservations(IReadOnlyCollection<FacilityRuntime> observations)
     {
-        var rt = State.For(key);
-        rt.Phase = phase;
-        rt.ItemName = itemName;
-        rt.ReadyAt = readyAt;
-        rt.ManualReason = manualReason;
-        rt.ObservedAt = _clock.Now;
-        Save();
+        if (observations.Count == 0) return;
+        var state = State;
+        var facilities = state.Facilities.ToDictionary(f => f.Key);
+        var now = _clock.Now;
+        foreach (var observation in observations)
+            facilities[observation.Key] = observation with { ObservedAt = now };
+        Save(state with { Facilities = [.. facilities.Values] });
     }
 
     /// <summary>
@@ -46,11 +59,14 @@ public sealed class ScheduleEngine
     /// </summary>
     public DateTimeOffset? ComputeNextRunAt(CraftPlanConfig plan, AppSettings settings)
     {
+        // 失去写入能力后不能依据旧进度重复触发。手动同步成功后重新参与调度。
+        if (_writeError is not null) return null;
+        var state = State;
         var now = _clock.Now;
         DateTimeOffset? next = null;
         foreach (var fp in plan.Facilities.Where(f => f.Enabled))
         {
-            var rt = State.For(fp.Key);
+            var rt = state.For(fp.Key);
             DateTimeOffset? candidate = rt.Phase switch
             {
                 FacilityPhase.Crafting when rt.ReadyAt is { } ready =>
@@ -63,26 +79,37 @@ public sealed class ScheduleEngine
             if (candidate is { } c && (next is null || c < next)) next = c;
         }
 
-        if (next is { } n && State.FailureBackoffUntil is { } backoff && backoff > n)
+        if (next is { } n && state.FailureBackoffUntil is { } backoff && backoff > n)
             next = backoff;
         return next;
     }
 
-    public void MarkRunStarted()
-    {
-        State.LastRunAt = _clock.Now;
-        Save();
-    }
+    public void MarkRunStarted() => Save(State with { LastRunAt = _clock.Now });
 
     public void MarkRunFinished(string summary, bool failed, int failureRetryMinutes)
     {
-        State.LastRunSummary = summary;
-        State.LastRunFailed = failed;
-        State.FailureBackoffUntil = failed ? _clock.Now.AddMinutes(failureRetryMinutes) : null;
+        Save(State with
+        {
+            LastRunSummary = summary,
+            LastRunFailed = failed,
+            FailureBackoffUntil = failed ? _clock.Now.AddMinutes(failureRetryMinutes) : null,
+        });
         if (failed)
             _log.Warning("本轮失败,{Minutes} 分钟后才会再次自动尝试。", failureRetryMinutes);
-        Save();
     }
 
-    public void Save() => _store.Save(_statePath, State);
+    private void Save(ScheduleState state)
+    {
+        try
+        {
+            _store.Save(_statePath, state);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _writeError = $"无法保存 {_statePath}，自动调度已暂停。请检查文件权限和磁盘空间后重新识别当前任务。";
+            throw new StepFailedException("保存调度状态", _writeError, inner: ex);
+        }
+        _state = state;
+        _writeError = null;
+    }
 }

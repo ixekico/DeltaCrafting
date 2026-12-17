@@ -123,11 +123,20 @@ public class ProfitAdvisorBrickTests
     [Theory]
     [InlineData("""{"itemName":"物品A"}""")]
     [InlineData("""{"itemName":"物品A","profit":"暂无"}""")]
+    [InlineData("""{"itemName":"物品A","profit":1e999}""")]
     public void Missing_or_non_numeric_profit_field_throws(string totalTech)
     {
         var ex = Assert.Throws<InvalidOperationException>(() =>
             Parse(SampleJson(totalTech: totalTech)));
         Assert.Contains("总利润", ex.Message);
+    }
+
+    [Fact]
+    public void Malformed_facility_is_reported_with_the_facility_and_metric()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => Parse(SampleJson(hourlyTech: "null")));
+        Assert.Contains("技术中心", error.Message);
+        Assert.Contains("每小时利润", error.Message);
     }
 
     [Fact]

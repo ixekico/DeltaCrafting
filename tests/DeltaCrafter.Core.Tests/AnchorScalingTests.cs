@@ -7,6 +7,36 @@ namespace DeltaCrafter.Core.Tests;
 public class AnchorScalingTests
 {
     [Fact]
+    public void Right_bottom_edge_stays_in_the_client_area()
+    {
+        var point = new NPoint { X = 1.0, Y = 0.99999 };
+        Assert.Equal((-1, 1079), PixelMapper.ToPixel(point, -1920, 0, 1920, 1080));
+    }
+
+    [Theory]
+    [InlineData("empty-probe")]
+    [InlineData("empty-keyword")]
+    [InlineData("bad-scale")]
+    [InlineData("outside-frame")]
+    [InlineData("empty-roi")]
+    public void Calibrated_anchors_reject_invalid_recognition_or_click_data(string problem)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Data", "anchors.json");
+        var table = new JsonStoreBrick().Load<AnchorTable>(path);
+        var spec = table.Screen(AnchorKeys.Production);
+        switch (problem)
+        {
+            case "empty-probe": spec.Probe.MustContain = "  "; break;
+            case "empty-keyword": table.Keywords.Idle.Add(""); break;
+            case "bad-scale": spec.Probe.Upscale = 0; break;
+            case "outside-frame": spec.Point(AnchorKeys.PointActionButton).X = 1.1; break;
+            case "empty-roi": spec.Roi(AnchorKeys.RoiListArea).W = 0; break;
+        }
+        var error = Assert.Throws<InvalidDataException>(table.ValidateCalibration);
+        Assert.Contains("anchors.json", error.Message);
+    }
+
+    [Fact]
     public void Point_maps_by_client_ratio_with_screen_offset()
     {
         var p = new NPoint { X = 0.5, Y = 0.25 };

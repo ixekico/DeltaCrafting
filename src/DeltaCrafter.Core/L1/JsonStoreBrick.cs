@@ -47,9 +47,18 @@ public sealed class JsonStoreBrick
 
     public void Save<T>(string path, T value)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(value, Options));
-        File.Move(tmp, path, overwrite: true);
+        string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(directory);
+        string tmp = Path.Combine(directory, Path.GetRandomFileName());
+        var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (stream) JsonSerializer.Serialize(stream, value, Options);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
     }
 }

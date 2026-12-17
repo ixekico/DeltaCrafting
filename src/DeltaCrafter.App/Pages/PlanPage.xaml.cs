@@ -37,7 +37,7 @@ public sealed partial class PlanPage : Page
     /// <summary>用户键入 → 实时过滤候选。程序性回填(选中/回显)不重开列表。</summary>
     private void OnItemTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        if (sender.DataContext is not PlanFacilityModel model) return;
+        if (sender.DataContext is not PlanFacilityModel { ItemEditable: true } model) return;
         if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
             sender.ItemsSource = model.Filter(sender.Text);
     }
@@ -45,7 +45,7 @@ public sealed partial class PlanPage : Page
     /// <summary>点选候选或按回车确认 → 立即写入模型并落盘(清空+回车 = 清除选择)。</summary>
     private void OnItemQuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
-        if (sender.DataContext is not PlanFacilityModel model) return;
+        if (sender.DataContext is not PlanFacilityModel { ItemEditable: true } model) return;
         model.ItemName = (args.ChosenSuggestion as string) ?? args.QueryText?.Trim() ?? "";
         sender.Text = model.ItemName;
     }
@@ -57,7 +57,7 @@ public sealed partial class PlanPage : Page
     /// </summary>
     private void OnItemBoxLostFocus(object sender, RoutedEventArgs e)
     {
-        if (sender is not AutoSuggestBox box || box.DataContext is not PlanFacilityModel model) return;
+        if (sender is not AutoSuggestBox box || box.DataContext is not PlanFacilityModel { ItemEditable: true } model) return;
         string text = box.Text?.Trim() ?? "";
         if (text.Length > 0)
             model.ItemName = text;

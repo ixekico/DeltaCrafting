@@ -30,17 +30,17 @@ public sealed class AbortFlow
     public async Task<AbortResult> AbortAsync(nint hwnd, FacilityKey key, CancellationToken ct)
     {
         string facility = FacilityKeys.DisplayName(key);
-        var prodSpec = _probe.Screen(AnchorKeys.Production);
-        var kw = _probe.Anchors.Keywords;
 
         await _runner.RunAsync(hwnd, new Step(
             $"打开{facility}生产界面(中止)",
-            () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key)),
+            () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key), ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.Production),
-            TimeSpan.FromSeconds(12)), ct);
+            TimeSpan.FromSeconds(12), RetryOnce: false), ct);
 
-        string label = await ReadLabelAsync(hwnd, prodSpec, ct);
-        if (!LabelHits(label, kw.ButtonAbort))
+        var (action, label) = await _probe.ReadActionAsync(hwnd, ct, retryDelayMs: 1000);
+        if (action == ProductionAction.Unknown)
+            throw new StepFailedException($"中止{facility}", $"无法确定按钮「{label}」的状态，已停止。");
+        if (action != ProductionAction.Abort)
         {
             // 非"中止"态说明未在制造(可能刚完成或已空闲):不点,原样退回,交调用方如实汇报。
             await EscBackHomeAsync(hwnd, ct);
@@ -48,19 +48,19 @@ public sealed class AbortFlow
         }
 
         _log.Information("{Facility} 点击中止。", facility);
-        _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton);
+        _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton, ct);
 
-        await ResolveAbortAsync(hwnd, facility, prodSpec, kw, ct);
+        await ResolveAbortAsync(hwnd, facility, ct);
         await EnsureBackHomeAsync(hwnd, ct);
         _log.Information("{Facility} 制造已中止。", facility);
         return new AbortResult(true, $"{facility}已中止制造");
     }
 
     /// <summary>点中止后的结果收敛:回到总览 / 按钮变为可生产 / 出现确认弹窗(需已校准才点)/ 超时失败。</summary>
-    private async Task ResolveAbortAsync(nint hwnd, string facility, ScreenSpec prodSpec,
-        StateKeywords kw, CancellationToken ct)
+    private async Task ResolveAbortAsync(nint hwnd, string facility, CancellationToken ct)
     {
         long deadline = Environment.TickCount64 + 12_000;
+        bool confirmed = false;
         while (Environment.TickCount64 < deadline)
         {
             ct.ThrowIfCancellationRequested();
@@ -74,6 +74,7 @@ public sealed class AbortFlow
 
             if (screen == AnchorKeys.AbortConfirm)
             {
+                if (confirmed) continue;
                 var confirm = _probe.Screen(AnchorKeys.AbortConfirm).Point(AnchorKeys.PointConfirm);
                 if (confirm.X == 0 && confirm.Y == 0)
                 {
@@ -82,16 +83,16 @@ public sealed class AbortFlow
                         "检测到中止确认弹窗,但其确认按钮尚未校准(坐标为 0)。" +
                         $"请把该弹窗截图发来以便标定 abort-confirm。诊断截图:{png}", png, dump);
                 }
-                _probe.ClickPoint(hwnd, AnchorKeys.AbortConfirm, AnchorKeys.PointConfirm);
+                _probe.ClickPoint(hwnd, AnchorKeys.AbortConfirm, AnchorKeys.PointConfirm, ct);
+                confirmed = true;
                 continue;
             }
 
             if (screen == AnchorKeys.Production)
             {
                 // 仍在生产界面:若按钮不再是「中止」(变为 生产/一键补齐),即已中止成功。
-                string label = ScreenProbe.Normalize(
-                    await _probe.ReadRoiAsync(hwnd, prodSpec.Roi(AnchorKeys.RoiActionButton)));
-                if (label.Length > 0 && !LabelHits(label, kw.ButtonAbort)) return;
+                var (action, _) = await _probe.ReadActionAsync(hwnd, ct);
+                if (action is ProductionAction.Produce or ProductionAction.Replenish) return;
             }
         }
 
@@ -99,22 +100,6 @@ public sealed class AbortFlow
         throw new StepFailedException($"中止{facility}",
             $"点击中止后 12s 内设施未回到可生产状态(可能有未识别的确认弹窗)。诊断截图:{png2}", png2, dump2);
     }
-
-    private async Task<string> ReadLabelAsync(nint hwnd, ScreenSpec prodSpec, CancellationToken ct)
-    {
-        for (int attempt = 1; attempt <= 2; attempt++)
-        {
-            string label = ScreenProbe.Normalize(
-                await _probe.ReadRoiAsync(hwnd, prodSpec.Roi(AnchorKeys.RoiActionButton)));
-            if (label.Length > 0) return label;
-            await Task.Delay(1000, ct);
-        }
-        return "";
-    }
-
-    private static bool LabelHits(string normalizedLabel, IEnumerable<string> keywords) =>
-        keywords.Any(k => k.Length > 0 &&
-            normalizedLabel.Contains(ScreenProbe.Normalize(k), StringComparison.Ordinal));
 
     private async Task EnsureBackHomeAsync(nint hwnd, CancellationToken ct)
     {
@@ -125,7 +110,7 @@ public sealed class AbortFlow
     private Task EscBackHomeAsync(nint hwnd, CancellationToken ct) =>
         _runner.RunAsync(hwnd, new Step(
             "返回特勤处总览",
-            () => _input.PressEscape(),
+            () => _input.PressEscape(hwnd, ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.SpecOpsHome),
             TimeSpan.FromSeconds(8)), ct);
 }

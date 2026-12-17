@@ -37,22 +37,21 @@ public sealed class CraftStartFlow
     {
         string facility = FacilityKeys.DisplayName(key);
         var prodSpec = _probe.Screen(AnchorKeys.Production);
-        var kw = _probe.Anchors.Keywords;
 
         await _runner.RunAsync(hwnd, new Step(
             $"打开{facility}生产界面",
-            () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key)),
+            () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key), ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.Production),
             TimeSpan.FromSeconds(12)), ct);
 
         await FindAndSelectItemAsync(hwnd, facility, searchName, displayName, prodSpec, ct);
 
-        string label = await ReadActionLabelAsync(hwnd, prodSpec, ct);
-        if (LabelHits(label, kw.ButtonAbort))
+        var (action, label) = await _probe.ReadActionAsync(hwnd, ct, retryDelayMs: 1200);
+        if (action == ProductionAction.Abort)
             throw new StepFailedException($"{facility}开工前检查",
                 "生产界面显示「中止」,槽位并非空闲——与总览观察不一致,中止本轮待人工确认。");
 
-        if (LabelHits(label, kw.ButtonReplenish))
+        if (action == ProductionAction.Replenish)
         {
             if (!autoReplenish)
             {
@@ -61,15 +60,15 @@ public sealed class CraftStartFlow
             }
             await _runner.RunAsync(hwnd, new Step(
                 "打开一键补齐清单",
-                () => _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton),
+                () => _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton, ct),
                 () => _probe.IsOnAsync(hwnd, AnchorKeys.ReplenishPopup),
-                TimeSpan.FromSeconds(10)), ct);
+                TimeSpan.FromSeconds(10), RetryOnce: false), ct);
             _log.Information("{Facility}「{Item}」缺料,自动购买(金额随交易行波动,见游戏账单)。", facility, displayName);
             // 购买是有副作用的动作，只允许点击一次；并行等待成功按钮或仓库已满 Toast，
             // 避免通用步骤重试器在失败时重复购买。
-            _probe.ClickPoint(hwnd, AnchorKeys.ReplenishPopup, AnchorKeys.PointBuy);
-            label = await WaitForReplenishOutcomeAsync(hwnd, facility, displayName, prodSpec, ct);
-            if (!LabelHits(label, kw.ButtonProduce))
+            _probe.ClickPoint(hwnd, AnchorKeys.ReplenishPopup, AnchorKeys.PointBuy, ct);
+            action = await WaitForReplenishOutcomeAsync(hwnd, facility, displayName, ct);
+            if (action == ProductionAction.Replenish)
             {
                 // 兑换类材料交易行买不到:显式受阻,绝不循环烧钱重试。
                 await EscBackToHomeAsync(hwnd, ct);
@@ -77,18 +76,18 @@ public sealed class CraftStartFlow
             }
         }
 
-        if (!LabelHits(label, kw.ButtonProduce))
+        if (action != ProductionAction.Produce)
         {
             var (png, dumpText) = await _probe.DumpAsync(hwnd, "fail-识别操作按钮");
             throw new StepFailedException($"{facility}识别操作按钮",
-                $"按钮文字「{label}」无法归类为 生产/一键补齐/中止。诊断截图:{png}", png, dumpText);
+                $"按钮文字「{label}」未确认可生产。诊断截图:{png}", png, dumpText);
         }
 
         await _runner.RunAsync(hwnd, new Step(
             $"开始生产「{displayName}」",
-            () => _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton),
-            async () => LabelHits(await ReadLabelOnceAsync(hwnd, prodSpec), kw.ButtonAbort),
-            TimeSpan.FromSeconds(15)), ct);
+            () => _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton, ct),
+            async () => (await _probe.ReadActionAsync(hwnd, ct)).Action == ProductionAction.Abort,
+            TimeSpan.FromSeconds(15), RetryOnce: false), ct);
 
         var remaining = await ReadRemainingTimeAsync(hwnd, facility, prodSpec, ct);
         await EscBackToHomeAsync(hwnd, ct);
@@ -118,7 +117,7 @@ public sealed class CraftStartFlow
                 break;
             }
             previousView = currentView;
-            _probe.ScrollRoi(hwnd, listArea, -5);
+            _probe.ScrollRoi(hwnd, listArea, -5, ct);
             await Task.Delay(700, ct);
         }
         if (line is null)
@@ -131,7 +130,7 @@ public sealed class CraftStartFlow
                 $"诊断截图:{png}", png, dumpText);
         }
 
-        _probe.ClickFramePoint(hwnd, line.CenterX, line.CenterY);
+        _probe.ClickFramePoint(hwnd, line.CenterX, line.CenterY, ct);
         long deadline = Environment.TickCount64 + 8000;
         // 注意:下方详情标题校验保持「规范形包含」强匹配——列表模糊选错行时,
         // 校验必然不过并大声失败,绝不会静默生产错误物品。
@@ -170,40 +169,30 @@ public sealed class CraftStartFlow
         return bestD <= 1 && bestD < secondD ? best : null;
     }
 
-    private async Task<string> ReadActionLabelAsync(nint hwnd, ScreenSpec prodSpec, CancellationToken ct)
-    {
-        for (int attempt = 1; attempt <= 2; attempt++)
-        {
-            string label = await ReadLabelOnceAsync(hwnd, prodSpec);
-            if (label.Length > 0) return label;
-            await Task.Delay(1200, ct);
-        }
-        return "";
-    }
-
     /// <summary>
     /// 补齐后的两个明确结果:按钮变为「生产」即成功；仍为「一键补齐」即材料未补齐。
     /// 顶部 Toast 存在时间很短，因此每轮先读仓库容量状态，再读常驻按钮状态。
     /// </summary>
-    private async Task<string> WaitForReplenishOutcomeAsync(nint hwnd, string facility,
-        string displayName, ScreenSpec prodSpec, CancellationToken ct)
+    private async Task<ProductionAction> WaitForReplenishOutcomeAsync(nint hwnd, string facility,
+        string displayName, CancellationToken ct)
     {
         long started = Environment.TickCount64;
         long deadline = started + 15_000;
         while (Environment.TickCount64 < deadline)
         {
             ct.ThrowIfCancellationRequested();
-            if (await _probe.IsOnAsync(hwnd, AnchorKeys.WarehouseFull))
+            var screen = await _probe.WhichScreenAsync(hwnd, [AnchorKeys.WarehouseFull, AnchorKeys.Production]);
+            if (screen == AnchorKeys.WarehouseFull)
                 throw new WarehouseFullException($"{facility}补齐「{displayName}」材料");
 
-            if (await _probe.IsOnAsync(hwnd, AnchorKeys.Production))
+            if (screen == AnchorKeys.Production)
             {
-                string label = await ReadLabelOnceAsync(hwnd, prodSpec);
-                if (LabelHits(label, _probe.Anchors.Keywords.ButtonProduce)) return label;
+                var (action, _) = await _probe.ReadActionAsync(hwnd, ct);
+                if (action == ProductionAction.Produce) return action;
                 // 等足 Toast 的主要显示窗口后，仍为补齐态才判定普通缺料。
                 if (Environment.TickCount64 - started >= 3_000 &&
-                    LabelHits(label, _probe.Anchors.Keywords.ButtonReplenish))
-                    return label;
+                    action == ProductionAction.Replenish)
+                    return action;
             }
             await Task.Delay(400, ct);
         }
@@ -212,13 +201,6 @@ public sealed class CraftStartFlow
         throw new StepFailedException("确认购买缺料",
             $"15s 内未识别到购买结果。诊断截图:{png}", png, dumpText);
     }
-
-    private async Task<string> ReadLabelOnceAsync(nint hwnd, ScreenSpec prodSpec) =>
-        ScreenProbe.Normalize(await _probe.ReadRoiAsync(hwnd, prodSpec.Roi(AnchorKeys.RoiActionButton)));
-
-    private static bool LabelHits(string normalizedLabel, IEnumerable<string> keywords) =>
-        keywords.Any(k => k.Length > 0 &&
-            normalizedLabel.Contains(ScreenProbe.Normalize(k), StringComparison.Ordinal));
 
     private async Task<TimeSpan> ReadRemainingTimeAsync(nint hwnd, string facility,
         ScreenSpec prodSpec, CancellationToken ct)
@@ -239,7 +221,7 @@ public sealed class CraftStartFlow
     private Task EscBackToHomeAsync(nint hwnd, CancellationToken ct) =>
         _runner.RunAsync(hwnd, new Step(
             "返回特勤处总览",
-            () => _input.PressEscape(),
+            () => _input.PressEscape(hwnd, ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.SpecOpsHome),
             TimeSpan.FromSeconds(8)), ct);
 }

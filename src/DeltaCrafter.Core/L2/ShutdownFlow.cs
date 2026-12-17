@@ -29,10 +29,11 @@ public sealed class ShutdownFlow
 
     public async Task ApplyAsync(AfterRunAction action, nint hwnd, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         switch (action)
         {
             case AfterRunAction.CloseGame:
-                _process.CloseByWindow(hwnd, TimeSpan.FromSeconds(20));
+                await _process.CloseByWindowAsync(hwnd, TimeSpan.FromSeconds(20), ct);
                 break;
 
             case AfterRunAction.KeepRunning:
@@ -45,7 +46,7 @@ public sealed class ShutdownFlow
                 {
                     await _runner.RunAsync(hwnd, new Step(
                         "返回大厅",
-                        () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.PointBackToLobby),
+                        () => _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.PointBackToLobby, ct),
                         () => _probe.IsOnAsync(hwnd, AnchorKeys.Lobby),
                         TimeSpan.FromSeconds(10)), ct);
                 }

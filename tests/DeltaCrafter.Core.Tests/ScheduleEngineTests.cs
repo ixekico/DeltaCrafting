@@ -29,6 +29,58 @@ public class ScheduleEngineTests : IDisposable
     }
 
     [Fact]
+    public void Previously_published_state_is_a_consistent_snapshot()
+    {
+        var before = _engine.State;
+        _engine.RecordObservation(FacilityKey.Workbench, FacilityPhase.Crafting, "A", _clock.Now.AddHours(1), null);
+        _engine.MarkRunFinished("完成", failed: false, failureRetryMinutes: 30);
+
+        Assert.Equal(FacilityPhase.Unknown, before.For(FacilityKey.Workbench).Phase);
+        Assert.Null(before.LastRunSummary);
+        Assert.Equal("A", _engine.State.For(FacilityKey.Workbench).ItemName);
+        Assert.Equal("完成", _engine.State.LastRunSummary);
+    }
+
+    [Fact]
+    public void Batch_persists_a_single_observation_time_and_preserves_manual_facilities()
+    {
+        _engine.RecordObservation(FacilityKey.TechCenter, FacilityPhase.NeedsManual, "", null, "缺料");
+        _clock.Now = _clock.Now.AddMinutes(5);
+        _engine.RecordObservations([
+            new FacilityRuntime { Key = FacilityKey.Workbench, Phase = FacilityPhase.Idle },
+            new FacilityRuntime { Key = FacilityKey.PharmacyLab, Phase = FacilityPhase.ReadyToCollect },
+        ]);
+
+        var loaded = new JsonStoreBrick().Load<ScheduleState>(Path.Combine(_dir, "state.json"));
+        Assert.Equal(4, loaded.Facilities.Length);
+        Assert.Equal("缺料", loaded.For(FacilityKey.TechCenter).ManualReason);
+        Assert.Equal(_clock.Now, loaded.For(FacilityKey.Workbench).ObservedAt);
+        Assert.Equal(_clock.Now, loaded.For(FacilityKey.PharmacyLab).ObservedAt);
+        Assert.Equal(FacilityPhase.ReadyToCollect, loaded.For(FacilityKey.PharmacyLab).Phase);
+    }
+
+    [Fact]
+    public void Failed_save_does_not_publish_partial_updates()
+    {
+        var before = _engine.State;
+        _plan.For(FacilityKey.Workbench).Enabled = true;
+        using (File.OpenRead(Path.Combine(_dir, "state.json")))
+        {
+            var error = Assert.Throws<StepFailedException>(() =>
+                _engine.RecordObservation(FacilityKey.Workbench, FacilityPhase.Idle, "", null, null));
+            Assert.Contains("自动调度已暂停", error.Message);
+        }
+        Assert.Same(before, _engine.State);
+        Assert.Equal(FacilityPhase.Unknown, before.For(FacilityKey.Workbench).Phase);
+        Assert.Single(Directory.GetFiles(_dir));
+        Assert.Null(_engine.ComputeNextRunAt(_plan, _settings));
+
+        _engine.RecordObservation(FacilityKey.Workbench, FacilityPhase.Idle, "", null, null);
+        Assert.Null(_engine.WriteError);
+        Assert.Equal(_clock.Now, _engine.ComputeNextRunAt(_plan, _settings));
+    }
+
+    [Fact]
     public void Crafting_facility_schedules_ready_plus_buffer()
     {
         _plan.For(FacilityKey.Workbench).Enabled = true;

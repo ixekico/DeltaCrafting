@@ -61,7 +61,8 @@ public sealed partial class AutomationCoordinator
                 var win = _windowBrick.FindGameClient(s.WindowMatch)
                     ?? throw new StepFailedException("画面诊断",
                         "未找到 16:9 的游戏客户端窗口。请先手动把游戏开进客户端,或在设置页检查窗口匹配规则。");
-                _windowBrick.TryEnsureForeground(win.Hwnd, TimeSpan.FromSeconds(2));
+                if (!_windowBrick.TryEnsureForeground(win.Hwnd, TimeSpan.FromSeconds(2), ct))
+                    throw new StepFailedException("画面诊断", "无法将游戏客户端置于前台。");
                 await Task.Delay(600, ct);
                 var (png, _) = await _probe.DumpAsync(win.Hwnd, "debug");
                 r.Add($"已保存截图与 OCR 文本:{png}");

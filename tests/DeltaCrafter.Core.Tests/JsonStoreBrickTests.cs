@@ -42,6 +42,17 @@ public class JsonStoreBrickTests : IDisposable
     }
 
     [Fact]
+    public void Empty_window_rule_is_rejected_before_it_matches_every_window()
+    {
+        string path = Path.Combine(_dir, "settings.json");
+        File.WriteAllText(path, """{"windowMatch":{"titleContains":" "}}""");
+
+        var error = Assert.Throws<InvalidDataException>(() => _store.Load<AppSettings>(path));
+        Assert.Contains(path, error.Message);
+        Assert.Contains("标题", error.Message);
+    }
+
+    [Fact]
     public void Corrupted_file_throws_with_path_in_message()
     {
         string path = Path.Combine(_dir, "broken.json");
@@ -56,6 +67,7 @@ public class JsonStoreBrickTests : IDisposable
         // anchors.json 与 AnchorKeys 常量的契约:默认模板必须含全部界面/点位/区域键。
         string source = Path.Combine(AppContext.BaseDirectory, "Data", "anchors.json");
         var table = _store.Load<AnchorTable>(source);
+        table.ValidateCalibration();
         Assert.True(table.Calibrated); // 已按 2560×1440 实机截图标定出厂
 
         Assert.NotNull(table.Screen(AnchorKeys.ModeSelect).Point(AnchorKeys.PointModeEntry));

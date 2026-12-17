@@ -21,7 +21,7 @@ public sealed class SpecOpsNavFlow
 
         await _runner.RunAsync(hwnd, new Step(
             "进入特勤处",
-            () => _probe.ClickPoint(hwnd, AnchorKeys.Lobby, AnchorKeys.PointSpecOpsEntry),
+            () => _probe.ClickPoint(hwnd, AnchorKeys.Lobby, AnchorKeys.PointSpecOpsEntry, ct),
             () => _probe.IsOnAsync(hwnd, AnchorKeys.SpecOpsHome),
             TimeSpan.FromSeconds(15)), ct);
     }

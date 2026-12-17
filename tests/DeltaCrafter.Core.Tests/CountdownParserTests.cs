@@ -62,6 +62,14 @@ public class CountdownParserTests
     [InlineData("材料不足")]
     [InlineData("abc")]
     [InlineData("05:75:00")] // 分钟越界不得拼成时间
+    [InlineData("05:23:75")]
+    [InlineData("剩余时间 05:23:60")]
+    [InlineData("05:23:419")]
+    [InlineData("1234:23:41")]
+    [InlineData("05:23:41:01")]
+    [InlineData("剩余时间 05:23:41 01")]
+    [InlineData("05:23:４１")]
+    [InlineData("1234秒")]
     public void Rejects_non_countdown_text(string? text)
     {
         Assert.False(CountdownParser.TryParse(text, out _));

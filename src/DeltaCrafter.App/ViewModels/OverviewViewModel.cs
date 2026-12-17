@@ -43,8 +43,12 @@ public sealed partial class OverviewViewModel : ObservableObject
             Facilities.Add(new FacilityCardModel(key, FacilityKeys.DisplayName(key), HandleCancelAsync));
 
         coordinator.StatusChanged += s => _dq.TryEnqueue(RefreshAll);
-        sink.Emitted += line => _dq.TryEnqueue(() => PushLog(line));
-        foreach (var line in sink.Snapshot().TakeLast(6)) PushLog(line);
+        sink.Emitted += line =>
+        {
+            if (line.Level >= LogEventLevel.Information) _dq.TryEnqueue(() => PushLog(line));
+        };
+        foreach (var line in sink.Snapshot().Where(l => l.Level >= LogEventLevel.Information).TakeLast(6))
+            PushLog(line);
         RefreshAll();
 
         _ticker = _dq.CreateTimer();
@@ -85,7 +89,6 @@ public sealed partial class OverviewViewModel : ObservableObject
 
     private void PushLog(UiLogLine line)
     {
-        if (line.Level < LogEventLevel.Information) return;
         RecentLogs.Add($"{line.At:HH:mm:ss}  {line.Message}");
         while (RecentLogs.Count > 6) RecentLogs.RemoveAt(0);
     }
@@ -101,7 +104,18 @@ public sealed partial class OverviewViewModel : ObservableObject
         Task.Run(() => _coordinator.SyncFacilitiesAsync("识别当前任务", CancellationToken.None));
 
     [RelayCommand]
-    private void Stop() => _coordinator.RequestStop();
+    private void Stop()
+    {
+        // 已到期的设施仍会触发调度,先关闭自动循环,避免停止后下一次轮询立即重启。
+        try
+        {
+            _host.PlanVm.AutoLoopEnabled = false;
+        }
+        finally
+        {
+            _coordinator.RequestStop();
+        }
+    }
 
     /// <summary>取消某设施的制造:先二次确认,再后台执行中止(执行中不重复触发)。</summary>
     private async Task HandleCancelAsync(FacilityCardModel model)

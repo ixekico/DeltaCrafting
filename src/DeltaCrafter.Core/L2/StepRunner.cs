@@ -64,13 +64,15 @@ public sealed class StepRunner
     private async Task<bool> PollVerifyAsync(Step step, CancellationToken ct)
     {
         long deadline = Environment.TickCount64 + (long)step.Timeout.TotalMilliseconds;
-        while (Environment.TickCount64 < deadline)
+        while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (await step.Verify()) return true;
-            await Task.Delay(PollInterval, ct);
+            bool verified = await step.Verify();
+            ct.ThrowIfCancellationRequested();
+            long remaining = deadline - Environment.TickCount64;
+            if (verified || remaining <= 0) return verified;
+            await Task.Delay((int)Math.Min(remaining, PollInterval.TotalMilliseconds), ct);
         }
-        return await step.Verify();
     }
 
     private static string Sanitize(string name)

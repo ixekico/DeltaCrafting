@@ -12,6 +12,7 @@ public sealed class PlanFacilityModel : ObservableObject
     private readonly Action _save;
     private readonly Func<string, string?> _resolveMatchName;
     private readonly Action<FacilityKey, CraftMode> _modeChanged;
+    private readonly string[] _searchKeys;
 
     public string Name { get; }
     public IReadOnlyList<string> Suggestions { get; }
@@ -29,6 +30,7 @@ public sealed class PlanFacilityModel : ObservableObject
         _modeChanged = modeChanged;
         Name = FacilityKeys.DisplayName(plan.Key);
         Suggestions = suggestions;
+        _searchKeys = suggestions.Select(SearchKey).ToArray();
     }
 
     public bool Enabled
@@ -85,7 +87,7 @@ public sealed class PlanFacilityModel : ObservableObject
     {
         string q = SearchKey(query ?? "");
         if (q.Length == 0) return Suggestions;
-        return Suggestions.Where(s => SearchKey(s).Contains(q, StringComparison.Ordinal)).ToList();
+        return Suggestions.Where((_, i) => _searchKeys[i].Contains(q, StringComparison.Ordinal)).ToList();
     }
 
     private static string SearchKey(string s) =>
@@ -134,8 +136,7 @@ public sealed partial class PlanViewModel : ObservableObject
             OnFacilityModeChanged);
 
     /// <summary>至少一个设施启用利润模式时显示说明横幅。</summary>
-    public bool IsProfitMode =>
-        _host.Plan.Facilities.Any(f => f.Mode != CraftMode.Custom);
+    public bool IsProfitMode => _host.HasProfitFacilities;
 
     public string ProfitBannerTitle => "设施利润推荐已启用";
 
@@ -183,8 +184,10 @@ public sealed partial class PlanViewModel : ObservableObject
         get => _host.Settings.RunBufferSeconds;
         set
         {
-            if (double.IsNaN(value) || (int)value == _host.Settings.RunBufferSeconds) return;
-            _host.Settings.RunBufferSeconds = Math.Clamp((int)value, 0, 3600);
+            if (!double.IsFinite(value)) return;
+            int seconds = (int)Math.Clamp(value, 0, 3600);
+            if (seconds == _host.Settings.RunBufferSeconds) return;
+            _host.Settings.RunBufferSeconds = seconds;
             _host.SaveSettings();
             OnPropertyChanged();
         }

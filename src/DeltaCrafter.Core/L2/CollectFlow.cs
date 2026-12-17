@@ -39,8 +39,8 @@ public sealed class CollectFlow
     /// 实际流逝单调递减(±容差),单次误读的数字进不了调度。上限遍数内仍无一致判定 → 报错。</summary>
     public async Task<Dictionary<FacilityKey, FacilityObservation>> ObserveAllAsync(nint hwnd, CancellationToken ct)
     {
-        var spec = _probe.Screen(AnchorKeys.SpecOpsHome);
-        var rois = FacilityKeys.All.Select(k => spec.Roi(AnchorKeys.FacilitySlot(k))).ToArray();
+        var anchors = _probe.Anchors;
+        var spec = anchors.Screen(AnchorKeys.SpecOpsHome);
         const int MaxPasses = 5;
         const int PassDelayMs = 700;
 
@@ -54,13 +54,15 @@ public sealed class CollectFlow
             // 每遍观察前重新压下去;窗口已最小化时此调用为无操作。
             _windowGuard.MinimizeForRun();
             double upscale = pass % 2 == 1 ? 2.0 : 1.0;
+            // 已达成共识的槽位保留其截帧时刻,后续只识别仍缺票的区域。
+            var pending = FacilityKeys.All.Where(key => !agreed.ContainsKey(key)).ToArray();
+            var rois = pending.Select(k => spec.Roi(AnchorKeys.FacilitySlot(k))).ToArray();
             long capMs = Environment.TickCount64; // 截帧时刻:剩余时间读数对应的基准点
-            string[] texts = await _probe.ReadRoisAsync(hwnd, rois, upscale);
-            for (int i = 0; i < FacilityKeys.All.Length; i++)
+            string[] texts = await _probe.ReadRoisAsync(hwnd, rois, upscale, ct);
+            for (int i = 0; i < pending.Length; i++)
             {
-                var key = FacilityKeys.All[i];
-                if (agreed.ContainsKey(key)) continue;
-                var obs = Classify(texts[i]);
+                var key = pending[i];
+                var obs = Classify(texts[i], anchors.Keywords);
                 _log.Debug("{Facility} 槽位(第{Pass}遍 {Scale:0.#}x):{Phase} {Raw}",
                     FacilityKeys.DisplayName(key), pass, upscale, obs.Phase, ScreenProbe.Normalize(texts[i]));
                 if (obs.Phase == FacilityPhase.Unknown) continue; // 读空/读数被误读:不投票,已有一票保留
@@ -130,21 +132,20 @@ public sealed class CollectFlow
     private static FacilityObservation Merge(FacilityObservation prev, FacilityObservation cur) =>
         cur with { ItemName = cur.ItemName.Length > 0 ? cur.ItemName : prev.ItemName };
 
-    private FacilityObservation Classify(string raw)
+    internal static FacilityObservation Classify(string raw, StateKeywords kw)
     {
         string norm = ScreenProbe.Normalize(raw);
-        var kw = _probe.Anchors.Keywords;
-        string itemName = ExtractItemName(raw, kw);
-
         if (kw.Idle.Any(k => norm.Contains(ScreenProbe.Normalize(k), StringComparison.Ordinal)))
             return new FacilityObservation(FacilityPhase.Idle, null, "", raw);
+        var lines = raw.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (CountdownParser.TryParse(raw, out var remaining))
-            return new FacilityObservation(FacilityPhase.Crafting, remaining, itemName, raw);
+            return new FacilityObservation(FacilityPhase.Crafting, remaining, ExtractItemName(lines), raw);
         // 存在「时间形」行(数字+冒号)却解析不出 → 槽位在制造中,只是读数被误读
         // (实测 0 被读成 ℃/口)。这是一次失败的测量,判 Unknown 等下一遍重读;
         // 绝不能因为解析不出时间就滑落成「可领取」。
-        if (raw.Split('\n').Any(IsTimeLike))
+        if (lines.Any(IsTimeLike) || norm.Contains("剩余时间", StringComparison.Ordinal))
             return new FacilityObservation(FacilityPhase.Unknown, null, "", raw);
+        string itemName = ExtractItemName(lines);
         if (itemName.Length >= 2)
             return new FacilityObservation(FacilityPhase.ReadyToCollect, null, itemName, raw);
         return new FacilityObservation(FacilityPhase.Unknown, null, "", raw);
@@ -160,23 +161,15 @@ public sealed class CollectFlow
     /// 时间形行(见 IsTimeLike)一律排除——哪怕数字被误读成解析不出的字符
     /// (实测「11:05:04」读作「11：05：口4」「10:50:47」读作「10：54℃4」),
     /// 也绝不能当成物品名。</summary>
-    private static string ExtractItemName(string raw, StateKeywords kw)
-    {
-        return raw.Split('\n')
-            .Select(l => l.Trim())
-            .Where(l => l.Length >= 2)
-            .Where(l => !IsTimeLike(l))
-            .Where(l => !CountdownParser.TryParse(l, out _))
-            .Where(l => !kw.Idle.Any(k => l.Contains(k, StringComparison.Ordinal)))
-            .OrderByDescending(l => l.Length)
-            .FirstOrDefault() ?? "";
-    }
+    private static string ExtractItemName(string[] lines) =>
+        lines.Where(l => l.Length >= 2 && !IsTimeLike(l) && !CountdownParser.TryParse(l, out _))
+            .MaxBy(l => l.Length) ?? "";
 
     /// <summary>领取产物并回到特勤处总览。</summary>
     public async Task CollectAsync(nint hwnd, FacilityKey key, CancellationToken ct)
     {
         string name = FacilityKeys.DisplayName(key);
-        _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key));
+        _probe.ClickPoint(hwnd, AnchorKeys.SpecOpsHome, AnchorKeys.FacilitySlot(key), ct);
 
         // 分支一:直达「获得奖励」;分支二:进入生产页,需再点「领取」按钮。
         string? screen = await WaitForAsync(hwnd,
@@ -189,8 +182,12 @@ public sealed class CollectFlow
         }
         if (screen == AnchorKeys.Production)
         {
+            var (action, label) = await _probe.ReadActionAsync(hwnd, ct, retryDelayMs: 1000);
+            if (action != ProductionAction.Collect)
+                throw new StepFailedException($"领取{name}产物", $"未确认「领取」按钮，读到「{label}」，已停止。");
+
             // 领取会改变游戏状态，只点击一次；失败时并行捕获短暂的仓库已满 Toast。
-            _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton);
+            _probe.ClickPoint(hwnd, AnchorKeys.Production, AnchorKeys.PointActionButton, ct);
             if (await WaitForAsync(hwnd, [AnchorKeys.CollectResult], 12_000,
                     $"领取{name}产物", ct) is null)
             {
@@ -202,7 +199,7 @@ public sealed class CollectFlow
 
         await _runner.RunAsync(hwnd, new Step(
             $"关闭{name}领取结算",
-            () => _probe.ClickPoint(hwnd, AnchorKeys.CollectResult, AnchorKeys.PointDismiss),
+            () => _probe.ClickPoint(hwnd, AnchorKeys.CollectResult, AnchorKeys.PointDismiss, ct),
             async () => await _probe.WhichScreenAsync(hwnd,
                 [AnchorKeys.SpecOpsHome, AnchorKeys.Production]) is not null,
             TimeSpan.FromSeconds(12)), ct);
@@ -212,7 +209,7 @@ public sealed class CollectFlow
         {
             await _runner.RunAsync(hwnd, new Step(
                 "返回特勤处总览",
-                () => _input.PressEscape(),
+                () => _input.PressEscape(hwnd, ct),
                 () => _probe.IsOnAsync(hwnd, AnchorKeys.SpecOpsHome),
                 TimeSpan.FromSeconds(8)), ct);
         }
@@ -223,12 +220,13 @@ public sealed class CollectFlow
         string operation, CancellationToken ct)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
+        string[] candidates = [AnchorKeys.WarehouseFull, .. screens];
         while (Environment.TickCount64 < deadline)
         {
             ct.ThrowIfCancellationRequested();
-            if (await _probe.IsOnAsync(hwnd, AnchorKeys.WarehouseFull))
+            var hit = await _probe.WhichScreenAsync(hwnd, candidates);
+            if (hit == AnchorKeys.WarehouseFull)
                 throw new WarehouseFullException(operation);
-            var hit = await _probe.WhichScreenAsync(hwnd, screens);
             if (hit is not null) return hit;
             await Task.Delay(400, ct);
         }

@@ -45,24 +45,26 @@ public static class CatalogNameResolver
 
         string? bestName = null;
         int best = int.MaxValue, second = int.MaxValue;
+        // 所有候选共用同一个目标串,两行编辑距离工作区只需分配一次。
+        var prev = new int[target.Length + 1];
+        var cur = new int[target.Length + 1];
         foreach (var item in items)
         {
-            int d = Levenshtein(TextMatch.Canonical(item.Name), target);
-            if (item.Ocr.Length > 0 && item.Ocr != item.Name)
-                d = Math.Min(d, Levenshtein(TextMatch.Canonical(item.Ocr), target));
+            int d = Levenshtein(TextMatch.Canonical(item.Name), target, prev, cur);
+            if (d > 0 && item.Ocr.Length > 0 && item.Ocr != item.Name)
+                d = Math.Min(d, Levenshtein(TextMatch.Canonical(item.Ocr), target, prev, cur));
+            if (d == 0) return item.Name;
             if (d < best) { second = best; best = d; bestName = item.Name; }
             else if (d < second) { second = d; }
         }
-        if (best == 0) return bestName;
         int tolerance = Math.Max(1, target.Length / 3);
         bool uniqueEnough = second == int.MaxValue || second - best >= 2;
         return best <= tolerance && uniqueEnough ? bestName : null;
     }
 
-    private static int Levenshtein(string a, string b)
+    private static int Levenshtein(string a, string b, int[] prev, int[] cur)
     {
-        var prev = new int[b.Length + 1];
-        var cur = new int[b.Length + 1];
+        if (a == b) return 0;
         for (int j = 0; j <= b.Length; j++) prev[j] = j;
         for (int i = 1; i <= a.Length; i++)
         {

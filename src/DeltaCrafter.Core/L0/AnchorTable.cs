@@ -67,6 +67,34 @@ public sealed class AnchorTable
 
     public ScreenSpec Screen(string name) => Screens.TryGetValue(name, out var s)
         ? s : throw new InvalidOperationException($"anchors.json 缺少界面 '{name}' 的定义。");
+
+    /// <summary>加载执行用锚点时检查一次。空判定词会命中任何画面。</summary>
+    public void ValidateCalibration()
+    {
+        if (!Calibrated) return;
+        if (Screens is null || Screens.Count == 0 || Keywords is null)
+            throw new InvalidDataException("anchors.json 缺少界面或关键词配置。");
+
+        List<string>[] groups = [Keywords.Idle, Keywords.ButtonProduce, Keywords.ButtonReplenish,
+            Keywords.ButtonAbort, Keywords.ButtonCollect, Keywords.LauncherStart];
+        if (groups.Any(words => words is null || words.Count == 0 || words.Any(string.IsNullOrWhiteSpace)))
+            throw new InvalidDataException("anchors.json 的状态、操作和启动器关键词不能为空。");
+
+        foreach (var (name, spec) in Screens)
+        {
+            if (spec?.Probe is not { } probe || string.IsNullOrWhiteSpace(probe.MustContain)
+                || !double.IsFinite(probe.Upscale) || probe.Upscale <= 0 || !ValidRoi(probe.Roi))
+                throw new InvalidDataException($"anchors.json 中的 {name} 探针缺少判定词或识别范围无效。");
+            if (spec.Rois is null || spec.Rois.Values.Any(roi => !ValidRoi(roi)))
+                throw new InvalidDataException($"anchors.json 中的 {name} 含有无效识别区域。");
+            if (spec.Points is null || spec.Points.Values.Any(p =>
+                p is not { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))
+                throw new InvalidDataException($"anchors.json 中的 {name} 含有越界的点击坐标。");
+        }
+
+        static bool ValidRoi(NRect r) => r is { X: >= 0, Y: >= 0, W: > 0, H: > 0 }
+            && r.X + r.W <= 1 && r.Y + r.H <= 1;
+    }
 }
 
 /// <summary>
@@ -107,7 +135,8 @@ public static class AnchorKeys
 public static class PixelMapper
 {
     public static (int X, int Y) ToPixel(NPoint p, int left, int top, int width, int height) =>
-        (left + (int)Math.Round(p.X * width), top + (int)Math.Round(p.Y * height));
+        (left + Math.Min((int)Math.Round(p.X * width), width - 1),
+         top + Math.Min((int)Math.Round(p.Y * height), height - 1));
 
     /// <summary>ROI 换算并夹取到帧内,避免 OCR 裁剪越界。宽高至少 1 像素。</summary>
     public static (int X, int Y, int W, int H) ToPixelRect(NRect r, int width, int height)

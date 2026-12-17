@@ -78,7 +78,7 @@ public sealed class ProfitPlanService
         {
             _log.Information("{Facility} 已切换为自定义物品,停止自动填充;当前物品保留。",
                 FacilityKeys.DisplayName(key));
-            if (!HasProfitFacilities()) SetStatus("");
+            if (!_host.HasProfitFacilities) SetStatus("");
             return;
         }
         _log.Information("{Facility} 已切换为 {Mode},准备应用最近行情缓存。",
@@ -93,8 +93,7 @@ public sealed class ProfitPlanService
         }
 
         SetStatus($"正在应用 {cache.FetchedAt:HH:mm} 行情缓存…");
-        _ = Task.Run(() => ApplyLatestCacheBetweenRoundsAsync(
-            [key], CancellationToken.None));
+        _ = Task.Run(() => ApplyLatestCacheBetweenRoundsAsync([key], _host.AppStop), _host.AppStop);
     }
 
     private void RequestMissingCacheRefresh()
@@ -107,7 +106,7 @@ public sealed class ProfitPlanService
         {
             try
             {
-                await RefreshCacheAsync(onlyIfMissing: true, CancellationToken.None);
+                await RefreshCacheAsync(onlyIfMissing: true, _host.AppStop);
             }
             finally
             {
@@ -115,9 +114,6 @@ public sealed class ProfitPlanService
             }
         });
     }
-
-    private bool HasProfitFacilities() =>
-        _host.Plan.Facilities.Any(f => f.Mode != CraftMode.Custom);
 
     /// <summary>
     /// 所有刷新共用一条执行通道。整点刷新总是联网;模式切换只在缓存仍为空时联网。
@@ -153,7 +149,7 @@ public sealed class ProfitPlanService
 
             // 缓存发布不等待制造轮;只有计划写入需要执行闸门。即使当前全部为自定义,
             // 行情也已经可供稍后的模式切换立即使用。
-            if (HasProfitFacilities())
+            if (_host.HasProfitFacilities)
                 await ApplyLatestCacheBetweenRoundsAsync(targetKeys: null, ct);
             return true;
         }

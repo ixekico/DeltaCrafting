@@ -20,18 +20,18 @@ public enum ThemeChoice { System, Light, Dark }
 /// 游戏窗口匹配规则。ExactTitle 优先于 TitleContains;ClassName 为可选附加条件。
 /// 由设置页"定位游戏窗口"工具一次性写入,避免猜测窗口类名。
 /// </summary>
-public sealed class WindowMatchRule
+public sealed record WindowMatchRule
 {
-    public string TitleContains { get; set; } = "三角洲行动";
-    public string? ExactTitle { get; set; }
-    public string? ClassName { get; set; }
+    public string TitleContains { get; init; } = "三角洲行动";
+    public string? ExactTitle { get; init; }
+    public string? ClassName { get; init; }
 }
 
 /// <summary>
 /// 应用设置(持久化于 %LocalAppData%\DeltaCrafter\settings.json)。
-/// 约束:仅 UI 线程写入;自动化线程只读,允许读到毫秒级旧值。
+/// UI 线程编辑,保存后发布副本给自动化线程。
 /// </summary>
-public sealed class AppSettings
+public sealed record AppSettings : IJsonOnDeserialized
 {
     /// <summary>游戏或启动器可执行文件完整路径。为空视为未配置,拒绝执行并明确报错。</summary>
     public string GamePath { get; set; } = "";
@@ -79,4 +79,16 @@ public sealed class AppSettings
     public bool DeveloperMode { get; set; }
 
     public WindowMatchRule WindowMatch { get; set; } = new();
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        if (WindowMatch is null || string.IsNullOrWhiteSpace(WindowMatch.TitleContains))
+            throw new InvalidDataException("启动器窗口的标题匹配词不能为空。");
+        if (!Enum.IsDefined(AfterRun) || !Enum.IsDefined(Theme)
+            || LegacyGlobalCraftMode is { } mode && !Enum.IsDefined(mode))
+            throw new InvalidDataException("未知的收取后行为、主题或制造模式。");
+        if (LaunchTimeoutSeconds <= 0 || LobbyTimeoutSeconds <= 0
+            || FailureRetryMinutes <= 0 || RunBufferSeconds < 0)
+            throw new InvalidDataException("启动超时、大厅超时和失败重试间隔应大于零，执行缓冲不能为负数。");
+    }
 }

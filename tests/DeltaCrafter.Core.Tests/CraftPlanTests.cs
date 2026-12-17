@@ -7,6 +7,30 @@ namespace DeltaCrafter.Core.Tests;
 public class CraftPlanTests
 {
     [Fact]
+    public void Invalid_facilities_are_rejected_before_migration_changes_any_settings()
+    {
+        var plan = CraftPlanConfig.CreateDefault();
+        plan.SchemaVersion = 0;
+        plan.Facilities[1].Key = FacilityKey.Workbench;
+        var settings = new AppSettings { LegacyGlobalCraftMode = CraftMode.TotalProfit };
+
+        Assert.Throws<InvalidDataException>(() => CraftPlanMigration.Upgrade(plan, settings));
+        Assert.Equal(0, plan.SchemaVersion);
+        Assert.Equal(CraftMode.TotalProfit, settings.LegacyGlobalCraftMode);
+        Assert.All(plan.Facilities, f => Assert.Equal(CraftMode.Custom, f.Mode));
+    }
+
+    [Fact]
+    public void Current_plan_must_have_each_facility_and_known_modes()
+    {
+        var plan = CraftPlanConfig.CreateDefault();
+        plan.For(FacilityKey.Workbench).Mode = (CraftMode)99;
+        Assert.Throws<InvalidDataException>(() => CraftPlanMigration.Upgrade(plan, new AppSettings()));
+        plan.Facilities.RemoveAt(0);
+        Assert.Throws<InvalidDataException>(() => CraftPlanMigration.Upgrade(plan, new AppSettings()));
+    }
+
+    [Fact]
     public void Execution_snapshot_is_isolated_from_later_plan_changes()
     {
         var plan = CraftPlanConfig.CreateDefault();

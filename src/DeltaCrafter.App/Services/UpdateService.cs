@@ -33,8 +33,8 @@ public sealed class UpdateService
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(3)); // 让窗口/托盘先就绪
-            var info = await _updates.CheckLatestAsync(CancellationToken.None);
+            await Task.Delay(TimeSpan.FromSeconds(3), _host.AppStop); // 让窗口/托盘先就绪
+            var info = await _updates.CheckLatestAsync(_host.AppStop);
             if (!info.IsNewer)
             {
                 _log.Information("启动更新检查:当前 v{Current} 已是最新。", info.Current.ToString(3));
@@ -72,7 +72,7 @@ public sealed class UpdateService
     /// 检查失败把原因原样抛给调用方显示。</summary>
     public async Task<string> CheckFromSettingsAsync()
     {
-        var info = await _updates.CheckLatestAsync(CancellationToken.None);
+        var info = await _updates.CheckLatestAsync(_host.AppStop);
         if (!info.IsNewer)
             return $"已是最新版本(v{info.Current.ToString(3)})";
         if (_dialogOpen) return $"发现新版本 {info.TagName},更新窗口已打开";
@@ -128,7 +128,7 @@ public sealed class UpdateService
         };
 
         // 下载/安装启动后禁止用「暂不」中途关闭:否则弹窗关了但后台仍会装完并重启,与用户意图相悖。
-        dialog.CloseButtonClick += (d, args) => { if (_installing) args.Cancel = true; };
+        dialog.Closing += (_, args) => { if (_installing) args.Cancel = true; };
 
         dialog.PrimaryButtonClick += async (d, args) =>
         {
@@ -140,16 +140,19 @@ public sealed class UpdateService
             try
             {
                 status.Text = "正在等待当前制造任务结束…";
-                await _host.Coordinator.BlockNewRunsAndWaitAsync(CancellationToken.None);
+                await _host.Coordinator.BlockNewRunsAndWaitAsync(_host.AppStop);
                 status.Text = "正在下载安装包…";
+                progress.Value = 0;
                 progress.Visibility = Visibility.Visible;
                 var reporter = new Progress<double>(p => progress.Value = p * 100);
                 string setup = await Task.Run(() => _updates.DownloadVerifiedSetupAsync(
-                    info, _host.Paths.UpdatesDir, reporter, CancellationToken.None));
+                    info, _host.Paths.UpdatesDir, reporter, _host.AppStop), _host.AppStop);
+                _host.AppStop.ThrowIfCancellationRequested();
                 status.Text = "校验通过,正在启动安装并退出…";
                 _log.Information("更新安装包已就绪:{Setup},启动安装并退出。", setup);
                 // 先启动安装再退出:LaunchInstaller 抛错时不退出、不解除封锁前落入 catch。
                 _updates.LaunchInstaller(setup);
+                _installing = false;
                 window.RequestExit();
             }
             catch (Exception ex)

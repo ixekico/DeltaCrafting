@@ -16,7 +16,7 @@ public sealed partial class LogViewModel : ObservableObject
 {
     private readonly AppHost _host;
     private readonly DispatcherQueue _dq = DispatcherQueue.GetForCurrentThread();
-    private readonly List<UiLogLine> _all = [];
+    private readonly Queue<UiLogLine> _all;
 
     public ObservableCollection<LogRow> Rows { get; } = [];
 
@@ -28,16 +28,13 @@ public sealed partial class LogViewModel : ObservableObject
     public LogViewModel(AppHost host)
     {
         _host = host;
-        _all.AddRange(host.UiSink.Snapshot());
+        _all = new Queue<UiLogLine>(host.UiSink.Snapshot());
         host.UiSink.Emitted += line => _dq.TryEnqueue(() =>
         {
-            _all.Add(line);
-            if (_all.Count > 2000) _all.RemoveAt(0);
-            if (Passes(line))
-            {
-                Rows.Add(ToRow(line));
-                if (Rows.Count > 2000) Rows.RemoveAt(0);
-            }
+            _all.Enqueue(line);
+            if (_all.Count > UiLogSink.Capacity && Passes(_all.Dequeue()))
+                Rows.RemoveAt(0);
+            if (Passes(line)) Rows.Add(ToRow(line));
         });
         Rebuild();
     }

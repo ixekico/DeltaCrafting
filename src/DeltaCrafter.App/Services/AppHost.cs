@@ -22,6 +22,10 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
     public JsonStoreBrick Store { get; }
     public AppSettings Settings { get; }
     public CraftPlanConfig Plan { get; }
+    // UI 只编辑 Settings / Plan。后台只消费已保存的副本,整批推荐生效前不会读到半份计划。
+    private volatile AppSettings _savedSettings;
+    private volatile CraftPlanConfig _savedPlan;
+    public bool HasProfitFacilities => _savedPlan.Facilities.Any(f => f.Mode != CraftMode.Custom);
     public ItemCatalog Catalog { get; }
     public UiLogSink UiSink { get; }
     public ILogger Log { get; }
@@ -40,6 +44,7 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
     public SettingsViewModel SettingsVm { get; private set; } = null!;
 
     private readonly CancellationTokenSource _appStop = new();
+    internal CancellationToken AppStop => _appStop.Token;
     private TrayService? _tray;
     private ThemeService? _theme;
     private MainWindow? _mainWindow;
@@ -75,6 +80,8 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
         var planMigration = CraftPlanMigration.Upgrade(Plan, Settings);
         if (planMigration.PlanChanged) Store.Save(Paths.PlanPath, Plan);
         if (planMigration.SettingsChanged) Store.Save(Paths.SettingsPath, Settings);
+        _savedSettings = Settings with { };
+        _savedPlan = Plan.CreateExecutionSnapshot();
         if (planMigration.PlanChanged || planMigration.SettingsChanged)
             Log.Information("制造计划配置已升级到 schema {Schema};旧版全局制造模式已迁移并移除。",
                 Plan.SchemaVersion);
@@ -92,7 +99,7 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
 
         var probe = new ScreenProbe(WindowBrick, capture, ocr, input, LoadAnchors, Paths.ShotsDir, Log);
         var runner = new StepRunner(probe, Log);
-        var launch = new LaunchFlow(process, WindowBrick, probe, input, () => Settings, Log);
+        var launch = new LaunchFlow(process, WindowBrick, probe, input, () => _savedSettings, Log);
         var nav = new SpecOpsNavFlow(probe, runner);
         var collect = new CollectFlow(probe, runner, input, this, Log);
         var craft = new CraftStartFlow(probe, runner, input, Log);
@@ -102,8 +109,8 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
         var engine = new ScheduleEngine(Store, Paths.StatePath, clock, Log);
 
         Coordinator = new AutomationCoordinator(launch, nav, collect, craft, abort, scan, this,
-            this, this, shutdown, engine, probe, WindowBrick, SleepGuard, () => Settings, () => Plan,
-            Notifier, clock, Log);
+            this, this, shutdown, engine, probe, WindowBrick, SleepGuard, () => _savedSettings, () => _savedPlan,
+            Notifier, clock, Log, _appStop.Token);
 
         Updater = new UpdateService(this, new UpdateCoordinator(), Log);
 
@@ -143,7 +150,9 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
             var mtime = File.GetLastWriteTimeUtc(Paths.AnchorsPath);
             if (_anchorsCache is null || mtime != _anchorsMtime)
             {
-                _anchorsCache = Store.Load<AnchorTable>(Paths.AnchorsPath);
+                var anchors = Store.Load<AnchorTable>(Paths.AnchorsPath);
+                anchors.ValidateCalibration();
+                _anchorsCache = anchors;
                 _anchorsMtime = mtime;
                 Log.Information("锚点表已加载(calibrated={Calibrated})。", _anchorsCache.Calibrated);
             }
@@ -258,11 +267,16 @@ public sealed class AppHost : ICatalogSink, ICatalogLookup, IAppWindowGuard
             exit: window.RequestExit);
     }
 
-    public void SaveSettings() => Store.Save(Paths.SettingsPath, Settings);
+    public void SaveSettings()
+    {
+        Store.Save(Paths.SettingsPath, Settings);
+        _savedSettings = Settings with { };
+    }
 
     public void SavePlan()
     {
         Store.Save(Paths.PlanPath, Plan);
+        _savedPlan = Plan.CreateExecutionSnapshot();
         // 计划页无保存键(即改即存),在日志里亮出保存内容,让"存没存"可直接被看见。
         Log.Information("制造计划已保存:{Summary}", string.Join("; ",
             Plan.Facilities.Select(f =>

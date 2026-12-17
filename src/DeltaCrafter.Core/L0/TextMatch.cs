@@ -32,8 +32,11 @@ public static class TextMatch
         return sb.ToString();
     }
 
-    public static bool LineContains(string lineText, string target) =>
-        Canonical(lineText).Contains(Canonical(target), StringComparison.Ordinal);
+    public static bool LineContains(string lineText, string target)
+    {
+        var key = Canonical(target);
+        return key.Length > 0 && Canonical(lineText).Contains(key, StringComparison.Ordinal);
+    }
 
     /// <summary>子串近似匹配距离:needle 与 haystack 任意子串的最小编辑距离
     /// (半全局对齐,haystack 头尾多余字符免费;双方先取规范形)。

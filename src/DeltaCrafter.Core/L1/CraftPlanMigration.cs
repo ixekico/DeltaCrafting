@@ -24,6 +24,13 @@ public static class CraftPlanMigration
                 + $"{CraftPlanConfig.CurrentSchemaVersion}。");
         }
 
+        // 在任何迁移和写回前检查整份计划,避免同一设施执行两次或遗漏设施。
+        if (plan.Facilities is null || plan.Facilities.Count != FacilityKeys.All.Length
+            || plan.Facilities.Any(f => f is null || !Enum.IsDefined(f.Key) || !Enum.IsDefined(f.Mode)
+                || f.ItemName is null || f.MatchName is null || f.CustomItemName is null || f.CustomMatchName is null)
+            || plan.Facilities.DistinctBy(f => f.Key).Count() != FacilityKeys.All.Length)
+            throw new InvalidDataException("plan.json 必须包含四个不同的设施及有效的制造模式和物品字段。");
+
         bool planChanged = false;
         if (plan.SchemaVersion < 2)
         {

@@ -65,37 +65,52 @@ public sealed partial class SettingsViewModel : ObservableObject
     public double LaunchTimeoutSeconds
     {
         get => S.LaunchTimeoutSeconds;
-        set { if (!double.IsNaN(value)) { S.LaunchTimeoutSeconds = Math.Clamp((int)value, 30, 900); Save(); OnPropertyChanged(); } }
+        set
+        {
+            if (!double.IsFinite(value)) return;
+            int seconds = (int)Math.Clamp(value, 30, 900);
+            if (seconds == S.LaunchTimeoutSeconds) return;
+            S.LaunchTimeoutSeconds = seconds;
+            Save();
+            OnPropertyChanged();
+        }
     }
 
     public double LobbyTimeoutSeconds
     {
         get => S.LobbyTimeoutSeconds;
-        set { if (!double.IsNaN(value)) { S.LobbyTimeoutSeconds = Math.Clamp((int)value, 30, 900); Save(); OnPropertyChanged(); } }
+        set
+        {
+            if (!double.IsFinite(value)) return;
+            int seconds = (int)Math.Clamp(value, 30, 900);
+            if (seconds == S.LobbyTimeoutSeconds) return;
+            S.LobbyTimeoutSeconds = seconds;
+            Save();
+            OnPropertyChanged();
+        }
     }
 
     public double FailureRetryMinutes
     {
         get => S.FailureRetryMinutes;
-        set { if (!double.IsNaN(value)) { S.FailureRetryMinutes = Math.Clamp((int)value, 1, 720); Save(); OnPropertyChanged(); } }
+        set
+        {
+            if (!double.IsFinite(value)) return;
+            int minutes = (int)Math.Clamp(value, 1, 720);
+            if (minutes == S.FailureRetryMinutes) return;
+            S.FailureRetryMinutes = minutes;
+            Save();
+            OnPropertyChanged();
+        }
     }
 
     public int AfterRunIndex
     {
-        get => S.AfterRun switch
-        {
-            AfterRunAction.CloseGame => 0,
-            AfterRunAction.KeepRunning => 1,
-            _ => 2, // KeepAtLobby
-        };
+        get => (int)S.AfterRun;
         set
         {
-            S.AfterRun = value switch
-            {
-                0 => AfterRunAction.CloseGame,
-                1 => AfterRunAction.KeepRunning,
-                _ => AfterRunAction.KeepAtLobby,
-            };
+            if (!Enum.IsDefined((AfterRunAction)value) || value == AfterRunIndex) return;
+            S.AfterRun = (AfterRunAction)value;
             Save();
             OnPropertyChanged();
         }
@@ -104,19 +119,38 @@ public sealed partial class SettingsViewModel : ObservableObject
     public bool PreventSleep
     {
         get => S.PreventSleepWhileWaiting;
-        set { S.PreventSleepWhileWaiting = value; Save(); OnPropertyChanged(); }
+        set
+        {
+            if (S.PreventSleepWhileWaiting == value) return;
+            S.PreventSleepWhileWaiting = value;
+            Save();
+            OnPropertyChanged();
+        }
     }
 
     public bool CloseToTray
     {
         get => S.CloseToTray;
-        set { S.CloseToTray = value; Save(); OnPropertyChanged(); }
+        set
+        {
+            if (S.CloseToTray == value) return;
+            S.CloseToTray = value;
+            Save();
+            OnPropertyChanged();
+        }
     }
 
     public int ThemeIndex
     {
         get => (int)S.Theme;
-        set { S.Theme = (ThemeChoice)value; Save(); _theme.Apply(S.Theme); OnPropertyChanged(); }
+        set
+        {
+            if (!Enum.IsDefined((ThemeChoice)value) || value == ThemeIndex) return;
+            S.Theme = (ThemeChoice)value;
+            Save();
+            _theme.Apply(S.Theme);
+            OnPropertyChanged();
+        }
     }
 
     public bool AutostartEnabled
@@ -205,8 +239,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public void ApplyWindowChoice(GameWindowInfo chosen)
     {
-        S.WindowMatch.ExactTitle = chosen.Title;
-        S.WindowMatch.ClassName = chosen.ClassName;
+        S.WindowMatch = S.WindowMatch with { ExactTitle = chosen.Title, ClassName = chosen.ClassName };
         Save();
         WindowRuleText = DescribeRule();
         _host.Log.Information("窗口匹配规则已绑定:{Title} / {Class}", chosen.Title, chosen.ClassName);
@@ -215,8 +248,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void ResetWindowRule()
     {
-        S.WindowMatch.ExactTitle = null;
-        S.WindowMatch.ClassName = null;
+        S.WindowMatch = S.WindowMatch with { ExactTitle = null, ClassName = null };
         Save();
         WindowRuleText = DescribeRule();
     }

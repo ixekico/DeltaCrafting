@@ -26,6 +26,10 @@ public class UpdateBrickTests
     [InlineData("v1.2.3.4")]  // 四段装配体版本不是发布标签
     [InlineData("vv1.2.3")]   // 只允许一个可选 v 前缀
     [InlineData("1.2.x")]
+    [InlineData("v1.2.3-")]
+    [InlineData("v1.2.3-abc/file")]
+    [InlineData("v1.+2.3")]
+    [InlineData("v2147483648.0.1")]
     public void Rejects_malformed_tags(string tag) =>
         Assert.Null(UpdateBrick.TryParseVersionTag(tag));
 
@@ -125,6 +129,30 @@ public class UpdateBrickTests
             UpdateBrick.ParseRelease(json.RootElement, new Version(0, 1, 0)));
 
         Assert.Contains("精确对应", error.Message);
+    }
+
+    [Fact]
+    public void Rejects_checksum_host_outside_the_project_repository()
+    {
+        using var json = JsonDocument.Parse("""
+        {
+          "tag_name": "v1.0.0",
+          "assets": [
+            {
+              "name": "DeltaCrafter-Setup-1.0.0.exe",
+              "browser_download_url": "https://github.com/ixekico/DeltaCrafting/new.exe",
+              "size": 42
+            },
+            {
+              "name": "DeltaCrafter-Setup-1.0.0.exe.sha256",
+              "browser_download_url": "https://example.test/new.sha256"
+            }
+          ]
+        }
+        """);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            UpdateBrick.ParseRelease(json.RootElement, new Version(0, 1, 0)));
+        Assert.Contains("官方仓库", error.Message);
     }
 
     [Fact]

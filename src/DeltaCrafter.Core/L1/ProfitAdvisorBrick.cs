@@ -170,22 +170,21 @@ public sealed class ProfitAdvisorBrick
         var result = new List<ProfitRecommendation>(FacilityMap.Length);
         foreach (var (key, facility) in FacilityMap)
         {
-            if (!group.TryGetProperty(key, out var entry))
+            if (!group.TryGetProperty(key, out var entry) || entry.ValueKind != JsonValueKind.Object)
                 throw new InvalidOperationException(
                     $"{metricName}推荐缺少设施「{FacilityKeys.DisplayName(facility)}」({key}),拒绝按残缺数据改计划。");
-            string itemName = entry.TryGetProperty("itemName", out var n)
+            string itemName = entry.TryGetProperty("itemName", out var n) && n.ValueKind == JsonValueKind.String
                 ? n.GetString()?.Trim() ?? "" : "";
-            if (itemName.Length == 0)
+            if (TextMatch.Canonical(itemName).Length == 0)
                 throw new InvalidOperationException(
                     $"{metricName}推荐中「{FacilityKeys.DisplayName(facility)}」缺少物品名,站点数据结构可能已变化。");
 
-            double? profit = entry.TryGetProperty("profit", out var p)
-                && p.ValueKind == JsonValueKind.Number ? p.GetDouble() : null;
-            if (profit is null)
+            if (!entry.TryGetProperty("profit", out var p) || p.ValueKind != JsonValueKind.Number
+                || !p.TryGetDouble(out var profit) || !double.IsFinite(profit))
                 throw new InvalidOperationException(
                     $"{metricName}推荐中「{FacilityKeys.DisplayName(facility)}」缺少数值 profit 字段,站点数据结构可能已变化。");
 
-            result.Add(new ProfitRecommendation(facility, itemName, profit.Value));
+            result.Add(new ProfitRecommendation(facility, itemName, profit));
         }
         return result.AsReadOnly();
     }

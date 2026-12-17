@@ -37,6 +37,7 @@ public sealed class LaunchFlow
 
     public async Task<LaunchOutcome> EnsureLobbyAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var s = _settings();
         var game = _window.FindGameClient(s.WindowMatch);
         bool launched = false;
@@ -56,7 +57,7 @@ public sealed class LaunchFlow
             launched = true;
         }
 
-        if (!_window.TryEnsureForeground(game.Hwnd, TimeSpan.FromSeconds(3)))
+        if (!_window.TryEnsureForeground(game.Hwnd, TimeSpan.FromSeconds(3), ct))
             throw new StepFailedException("窗口前台化",
                 "无法将游戏窗口置于前台。请检查是否有其他置顶/管理员窗口阻挡。");
 
@@ -70,12 +71,15 @@ public sealed class LaunchFlow
         var launcher = _window.FindLauncher(s.WindowMatch.TitleContains);
         if (launcher is null)
         {
+            ct.ThrowIfCancellationRequested();
             _process.Launch(s.GamePath);
             long waitLauncher = Environment.TickCount64 + s.LaunchTimeoutSeconds * 1000L;
             while (launcher is null && Environment.TickCount64 < waitLauncher)
             {
                 ct.ThrowIfCancellationRequested();
                 await Task.Delay(2000, ct);
+                // 设置也允许直接选择客户端,此时可能没有独立的启动器窗口。
+                if (_window.FindGameClient(s.WindowMatch) is { } client) return client;
                 launcher = _window.FindLauncher(s.WindowMatch.TitleContains);
             }
             if (launcher is null)
@@ -112,7 +116,8 @@ public sealed class LaunchFlow
             // 点击「开始游戏」:最多 2 次(首点 + 30s 后一次显式重试),不盲目连点。
             if (launcherAlive && clicks < 2 && Environment.TickCount64 - lastClickAt > 30_000)
             {
-                _window.TryEnsureForeground(launcher.Hwnd, TimeSpan.FromSeconds(1));
+                if (!_window.TryEnsureForeground(launcher.Hwnd, TimeSpan.FromSeconds(1), ct))
+                    throw new StepFailedException("窗口前台化", "无法将启动器置于前台。");
                 foreach (var word in startWords)
                 {
                     var line = await _probe.FindLineAsync(launcher.Hwnd, FullFrame, word);
@@ -121,7 +126,7 @@ public sealed class LaunchFlow
                     lastClickAt = Environment.TickCount64;
                     if (clicks > 1) _log.Warning("客户端仍未出现,重试点击启动器「{Word}」。", word);
                     else _log.Information("点击启动器「{Word}」。", word);
-                    _probe.ClickFramePoint(launcher.Hwnd, line.CenterX, line.CenterY);
+                    _probe.ClickFramePoint(launcher.Hwnd, line.CenterX, line.CenterY, ct);
                     break;
                 }
             }
@@ -147,7 +152,8 @@ public sealed class LaunchFlow
             if (!_window.IsAlive(hwnd))
                 throw new StepFailedException("等待大厅", "游戏窗口中途消失(游戏崩溃或被手动关闭)。");
 
-            _window.TryEnsureForeground(hwnd, TimeSpan.FromSeconds(1));
+            if (!_window.TryEnsureForeground(hwnd, TimeSpan.FromSeconds(1), ct))
+                throw new StepFailedException("窗口前台化", "无法将游戏客户端置于前台。");
             string? screen = await _probe.WhichScreenAsync(hwnd, KnownScreens);
             switch (screen)
             {
@@ -157,13 +163,13 @@ public sealed class LaunchFlow
                     return;
                 case AnchorKeys.ModeSelect:
                     _log.Information("模式选择界面,点击「烽火地带」。");
-                    _probe.ClickPoint(hwnd, AnchorKeys.ModeSelect, AnchorKeys.PointModeEntry);
+                    _probe.ClickPoint(hwnd, AnchorKeys.ModeSelect, AnchorKeys.PointModeEntry, ct);
                     unknownStreak = 0;
                     await Task.Delay(2500, ct);
                     break;
                 case AnchorKeys.Safehouse:
                     _log.Information("特勤基地界面,按 Tab 进入大厅。");
-                    _input.PressTab();
+                    _input.PressTab(hwnd, ct);
                     unknownStreak = 0;
                     await Task.Delay(2500, ct);
                     break;
@@ -176,7 +182,7 @@ public sealed class LaunchFlow
                             $"按 ESC 8 次后活动公告仍未关闭。诊断截图:{promoPng}", promoPng, promoDump);
                     }
                     _log.Information("活动公告页,按 ESC 跳过({N}/8)。", promoEscs);
-                    _input.PressEscape();
+                    _input.PressEscape(hwnd, ct);
                     unknownStreak = 0;
                     await Task.Delay(1500, ct);
                     break;
@@ -186,7 +192,7 @@ public sealed class LaunchFlow
                     {
                         escUsed++;
                         _log.Information("画面未识别,按 ESC 尝试关闭弹窗({N}/3)。", escUsed);
-                        _input.PressEscape();
+                        _input.PressEscape(hwnd, ct);
                     }
                     await Task.Delay(3000, ct);
                     break;

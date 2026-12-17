@@ -11,17 +11,20 @@ namespace DeltaCrafter.Core.L1;
 public sealed class InputBrick
 {
     /// <summary>点击屏幕物理坐标:先移动悬停再按放,间隔模拟人手,游戏 UI 需要悬停帧。</summary>
-    public void ClickAt(int x, int y)
+    public void ClickAt(nint hwnd, int x, int y, CancellationToken ct)
     {
+        EnsureTarget(hwnd, ct);
         MoveTo(x, y);
         Thread.Sleep(70);
+        EnsureTarget(hwnd, ct);
+        // 按下后始终先释放,避免取消或失焦让鼠标保持按下。
         Send(Mouse(NativeInputApi.MOUSEEVENTF_LEFTDOWN));
         Thread.Sleep(60);
         Send(Mouse(NativeInputApi.MOUSEEVENTF_LEFTUP));
         Thread.Sleep(80);
     }
 
-    public void MoveTo(int x, int y)
+    private static void MoveTo(int x, int y)
     {
         var (nx, ny) = NormalizeToVirtualDesktop(x, y);
         var input = Mouse(NativeInputApi.MOUSEEVENTF_MOVE
@@ -32,13 +35,15 @@ public sealed class InputBrick
     }
 
     /// <summary>在指定位置滚动列表。notches 负值向下翻。每档间隔,避免游戏丢滚动事件。</summary>
-    public void ScrollAt(int x, int y, int notches)
+    public void ScrollAt(nint hwnd, int x, int y, int notches, CancellationToken ct)
     {
+        EnsureTarget(hwnd, ct);
         MoveTo(x, y);
         Thread.Sleep(60);
         int step = notches > 0 ? 1 : -1;
         for (int i = 0; i != notches; i += step)
         {
+            EnsureTarget(hwnd, ct);
             var input = Mouse(NativeInputApi.MOUSEEVENTF_WHEEL);
             input.U.mi.mouseData = unchecked((uint)(NativeInputApi.WHEEL_DELTA * step));
             Send(input);
@@ -46,13 +51,20 @@ public sealed class InputBrick
         }
     }
 
-    public void PressEscape() => PressKey(NativeInputApi.VK_ESCAPE);
+    public void PressEscape(nint hwnd, CancellationToken ct) => PressKey(hwnd, NativeInputApi.VK_ESCAPE, ct);
 
     /// <summary>Tab 在游戏内为「进入下一界面」快捷键(基地→大厅)。</summary>
-    public void PressTab() => PressKey(NativeInputApi.VK_TAB);
+    public void PressTab(nint hwnd, CancellationToken ct) => PressKey(hwnd, NativeInputApi.VK_TAB, ct);
 
-    private void PressKey(ushort vk)
+    private static void EnsureTarget(nint hwnd, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        GameWindowBrick.RequireForeground(hwnd);
+    }
+
+    private static void PressKey(nint hwnd, ushort vk, CancellationToken ct)
+    {
+        EnsureTarget(hwnd, ct);
         Send(Key(vk, 0));
         Thread.Sleep(50);
         Send(Key(vk, NativeInputApi.KEYEVENTF_KEYUP));

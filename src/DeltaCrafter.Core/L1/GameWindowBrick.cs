@@ -105,29 +105,39 @@ public sealed class GameWindowBrick
         return new PixelRect(origin.X, origin.Y, rc.Right, rc.Bottom);
     }
 
+    public static void RequireForeground(nint hwnd)
+    {
+        if (hwnd == 0 || NativeWindowApi.GetForegroundWindow() != hwnd)
+            throw new StepFailedException("检查前台窗口", "目标窗口已失去焦点，已停止截图和输入。");
+    }
+
     /// <summary>
     /// 前台化并确认。Windows 限制后台进程抢前台,失败时用一次 ALT 键触发解除限制后重试;
     /// 仍失败返回 false,由调用方按步骤失败处理(截屏点击的前提就是前台且不被遮挡)。
     /// </summary>
-    public bool TryEnsureForeground(nint hwnd, TimeSpan patience)
+    public bool TryEnsureForeground(nint hwnd, TimeSpan patience, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (NativeWindowApi.IsIconic(hwnd))
         {
             NativeWindowApi.ShowWindow(hwnd, NativeWindowApi.SW_RESTORE);
             Thread.Sleep(400);
         }
-        if (Attempt(hwnd, patience)) return true;
+        if (Attempt(hwnd, patience, ct)) return true;
 
+        ct.ThrowIfCancellationRequested();
         NativeWindowApi.keybd_event(NativeWindowApi.VK_MENU, 0, 0, 0);
         NativeWindowApi.keybd_event(NativeWindowApi.VK_MENU, 0, NativeWindowApi.KEYEVENTF_KEYUP_LEGACY, 0);
-        return Attempt(hwnd, patience);
+        return Attempt(hwnd, patience, ct);
 
-        static bool Attempt(nint hwnd, TimeSpan patience)
+        static bool Attempt(nint hwnd, TimeSpan patience, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             NativeWindowApi.SetForegroundWindow(hwnd);
             var deadline = Environment.TickCount64 + (long)patience.TotalMilliseconds;
             while (Environment.TickCount64 < deadline)
             {
+                ct.ThrowIfCancellationRequested();
                 if (NativeWindowApi.GetForegroundWindow() == hwnd) return true;
                 Thread.Sleep(100);
             }

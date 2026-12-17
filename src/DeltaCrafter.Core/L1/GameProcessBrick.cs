@@ -30,7 +30,7 @@ public sealed class GameProcessBrick
         };
         // UseShellExecute 下 Start 可能返回 null(复用已有进程),不代表失败;
         // 后续一律以"游戏窗口是否出现"为准,不跟踪这里的进程句柄。
-        Process.Start(psi);
+        Process.Start(psi)?.Dispose();
         _log.Information("已启动游戏:{Path}", gamePath);
     }
 
@@ -38,7 +38,7 @@ public sealed class GameProcessBrick
     /// 关闭窗口所属进程:先礼后兵(CloseMainWindow → 宽限 → Kill 进程树)。
     /// 窗口/进程已不存在视为目标达成而非错误——本方法的契约是"调用后游戏不再运行"。
     /// </summary>
-    public void CloseByWindow(nint hwnd, TimeSpan grace)
+    public async Task CloseByWindowAsync(nint hwnd, TimeSpan grace, CancellationToken ct)
     {
         NativeWindowApi.GetWindowThreadProcessId(hwnd, out uint pid);
         if (pid == 0)
@@ -57,12 +57,19 @@ public sealed class GameProcessBrick
 
         using (proc)
         {
+            ct.ThrowIfCancellationRequested();
             proc.CloseMainWindow();
-            if (!proc.WaitForExit((int)grace.TotalMilliseconds))
+            var exited = proc.WaitForExitAsync(ct);
+            try
             {
+                await exited.WaitAsync(grace, ct);
+            }
+            catch (TimeoutException)
+            {
+                ct.ThrowIfCancellationRequested();
                 _log.Warning("游戏未在 {Grace}s 内响应关闭请求,强制结束进程树。", grace.TotalSeconds);
                 proc.Kill(entireProcessTree: true);
-                proc.WaitForExit(5000);
+                await exited.WaitAsync(TimeSpan.FromSeconds(5), ct);
             }
             _log.Information("游戏已关闭。");
         }
